@@ -100,6 +100,20 @@
                 <button onclick="resetHeightFilter()">リセット</button>
             </div>
             <div style="margin-top: 15px; border-top: 1px solid #444; padding-top: 10px;">
+                <div><strong>MQTT設定</strong></div>
+                <div style="font-size: 10px;">
+                    <label>ブローカー:</label>
+                    <input type="text" id="mqttBroker" value="ws://localhost:9001" style="width: 150px; font-size: 10px;">
+                </div>
+                <div style="font-size: 10px;">
+                    <label>トピック:</label>
+                    <input type="text" id="mqttTopic" value="/robot/pose" style="width: 150px; font-size: 10px;">
+                </div>
+                <button onclick="toggleMQTT()">接続</button>
+                <div id="mqttStatus" style="font-size: 10px;">未接続</div>
+                <button onclick="saveRobotPositionAsWaypoint()" id="saveRobotBtn" disabled>ロボット位置を保存</button>
+            </div>
+            <div style="margin-top: 15px; border-top: 1px solid #444; padding-top: 10px;">
                 <div><strong>Waypoint編集モード</strong></div>
                 <div>
                     <input type="checkbox" id="waypointMode" onchange="toggleWaypointMode()">
@@ -122,6 +136,7 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
     <script src="js/pcd-viewer.js"></script>
 </body>
 </html>

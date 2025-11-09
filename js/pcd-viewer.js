@@ -21,6 +21,15 @@ class PCDViewer {
         this.connectionGroup = new THREE.Group();
         this.raycaster = new THREE.Raycaster();
         this.mouse = new THREE.Vector2();
+
+        // ロボット位置表示機能
+        this.robotMarker = null;
+        this.robotPosition = null; // ROS座標系での位置 {x, y, yaw}
+        this.robotGroup = new THREE.Group();
+
+        // MQTT機能
+        this.mqttClient = null;
+        this.mqttConnected = false;
         
         // ROS座標系でのデフォルトカメラ位置（後方・右・上から見る）
         this.defaultCameraPosition = { x: 50, y: 50, z: -50 };
@@ -119,6 +128,10 @@ class PCDViewer {
         // Waypointグループをシーンに追加
         this.scene.add(this.waypointGroup);
         this.scene.add(this.connectionGroup);
+
+        // ロボットグループをシーンに追加
+        this.scene.add(this.robotGroup);
+        this.createRobotMarker();
     }
     
     setupEventListeners() {
@@ -834,6 +847,222 @@ class PCDViewer {
             this.pointCloud.geometry.attributes.color.needsUpdate = true;
         }
     }
+
+    // ロボットマーカーを作成
+    createRobotMarker() {
+        // ロボットを表す矢印を作成（円錐 + 円柱）
+        const arrowGroup = new THREE.Group();
+
+        // 円柱（ボディ）
+        const bodyGeometry = new THREE.CylinderGeometry(0.5, 0.5, 1.5, 16);
+        const bodyMaterial = new THREE.MeshBasicMaterial({ color: 0x00ffff });
+        const body = new THREE.Mesh(bodyGeometry, bodyMaterial);
+        body.position.y = 0.75; // 地面から少し上げる
+        arrowGroup.add(body);
+
+        // 円錐（方向指示）
+        const coneGeometry = new THREE.ConeGeometry(0.7, 1.5, 16);
+        const coneMaterial = new THREE.MeshBasicMaterial({ color: 0xff00ff });
+        const cone = new THREE.Mesh(coneGeometry, coneMaterial);
+        cone.position.set(0, 1.5, 0); // ボディの上に配置
+        // 円錐を90度回転させて前方を向くようにする
+        cone.rotation.x = Math.PI / 2;
+        cone.position.z = 1.2; // 前方に配置
+        arrowGroup.add(cone);
+
+        this.robotMarker = arrowGroup;
+        this.robotGroup.add(this.robotMarker);
+        this.robotMarker.visible = false; // 初期状態では非表示
+    }
+
+    // ロボット位置を更新（ROS座標系: x, y, yaw）
+    updateRobotPosition(x, y, yaw) {
+        this.robotPosition = { x, y, yaw };
+
+        if (!this.robotMarker) {
+            this.createRobotMarker();
+        }
+
+        // ROS座標系からThree.js座標系に変換
+        // ROS: X=前方, Y=左, Z=上（ロボットはZ=0）
+        // Three.js: X=右, Y=上, Z=手前
+        const x_threejs = -y;  // ROS Y(左) → Three.js -X(右)
+        const y_threejs = 0;   // 地面（Z=0）
+        const z_threejs = -x;  // ROS X(前方) → Three.js -Z(手前) を反転表示
+
+        this.robotMarker.position.set(x_threejs, y_threejs, z_threejs);
+
+        // yaw回転を適用（ROS座標系からThree.js座標系への変換を考慮）
+        // ROS: Z軸周りの回転 → Three.js: Y軸周りの回転
+        // 座標系変換により角度も調整が必要
+        this.robotMarker.rotation.y = -yaw + Math.PI; // 反転 + 180度回転
+
+        this.robotMarker.visible = true;
+
+        console.log(`Robot position updated: ROS(${x.toFixed(2)}, ${y.toFixed(2)}, ${(yaw * 180 / Math.PI).toFixed(1)}°) -> Three.js(${x_threejs.toFixed(2)}, ${y_threejs.toFixed(2)}, ${z_threejs.toFixed(2)})`);
+    }
+
+    // MQTT接続/切断
+    toggleMQTTConnection(broker, topic) {
+        if (this.mqttConnected) {
+            this.disconnectMQTT();
+        } else {
+            this.connectMQTT(broker, topic);
+        }
+    }
+
+    // MQTT接続
+    connectMQTT(broker, topic) {
+        try {
+            this.updateMQTTStatus('接続中...');
+
+            // MQTTクライアントを作成
+            this.mqttClient = mqtt.connect(broker);
+
+            this.mqttClient.on('connect', () => {
+                console.log('MQTT Connected');
+                this.mqttConnected = true;
+                this.updateMQTTStatus('接続済');
+                document.getElementById('saveRobotBtn').disabled = false;
+
+                // トピックを購読
+                this.mqttClient.subscribe(topic, (err) => {
+                    if (err) {
+                        console.error('MQTT subscription error:', err);
+                        this.updateMQTTStatus('購読エラー');
+                    } else {
+                        console.log('Subscribed to:', topic);
+                    }
+                });
+            });
+
+            this.mqttClient.on('message', (topic, message) => {
+                try {
+                    // メッセージをパース
+                    const payload = JSON.parse(message.toString());
+
+                    // x, y, yawを取得
+                    if (payload.x !== undefined && payload.y !== undefined && payload.yaw !== undefined) {
+                        this.updateRobotPosition(payload.x, payload.y, payload.yaw);
+                    } else {
+                        console.warn('Invalid message format:', payload);
+                    }
+                } catch (error) {
+                    console.error('Message parsing error:', error);
+                }
+            });
+
+            this.mqttClient.on('error', (error) => {
+                console.error('MQTT error:', error);
+                this.updateMQTTStatus('エラー');
+                this.mqttConnected = false;
+            });
+
+            this.mqttClient.on('close', () => {
+                console.log('MQTT Disconnected');
+                this.mqttConnected = false;
+                this.updateMQTTStatus('未接続');
+                document.getElementById('saveRobotBtn').disabled = true;
+            });
+
+        } catch (error) {
+            console.error('MQTT connection error:', error);
+            this.updateMQTTStatus('接続エラー');
+        }
+    }
+
+    // MQTT切断
+    disconnectMQTT() {
+        if (this.mqttClient) {
+            this.mqttClient.end();
+            this.mqttClient = null;
+            this.mqttConnected = false;
+            this.updateMQTTStatus('未接続');
+            document.getElementById('saveRobotBtn').disabled = true;
+            console.log('MQTT Disconnected');
+        }
+    }
+
+    // MQTTステータス更新
+    updateMQTTStatus(status) {
+        document.getElementById('mqttStatus').textContent = status;
+    }
+
+    // ロボットの現在位置をwaypointとして保存
+    saveRobotPositionAsWaypoint() {
+        if (!this.robotPosition) {
+            alert('ロボットの位置情報がありません');
+            return;
+        }
+
+        const { x, y, yaw } = this.robotPosition;
+
+        // ROS座標系からThree.js座標系に変換
+        const x_threejs = -y;
+        const y_threejs = 0;
+        const z_threejs = -x;
+
+        const position = new THREE.Vector3(x_threejs, y_threejs, z_threejs);
+
+        // yaw角度からクォータニオンを計算
+        // ROS: Z軸周りの回転
+        const quaternion = new THREE.Quaternion();
+        quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), yaw);
+
+        const waypointIndex = this.waypoints.length;
+
+        // Waypoint球体を作成
+        const geometry = new THREE.SphereGeometry(0.5, 8, 6);
+        const material = new THREE.MeshBasicMaterial({ color: 0xff0000 });
+        const sphere = new THREE.Mesh(geometry, material);
+        sphere.position.copy(position);
+
+        // 番号ラベル用のスプライト
+        const canvas = document.createElement('canvas');
+        const context = canvas.getContext('2d');
+        canvas.width = 64;
+        canvas.height = 64;
+        context.fillStyle = 'white';
+        context.fillRect(0, 0, 64, 64);
+        context.fillStyle = 'black';
+        context.font = 'bold 32px Arial';
+        context.textAlign = 'center';
+        context.fillText((waypointIndex + 1).toString(), 32, 42);
+
+        const texture = new THREE.CanvasTexture(canvas);
+        const spriteMaterial = new THREE.SpriteMaterial({ map: texture });
+        const sprite = new THREE.Sprite(spriteMaterial);
+        sprite.scale.set(2, 2, 1);
+        sprite.position.copy(position);
+        sprite.position.y += 1.5;
+
+        // 元の座標系（ROS座標系）での座標（保存用）
+        const originalPosition = new THREE.Vector3(x, y, 0);
+
+        // Waypointデータを保存
+        const waypoint = {
+            id: waypointIndex,
+            name: `waypoint${waypointIndex + 1}`,
+            position: position.clone(),
+            originalPosition: originalPosition.clone(),
+            quaternion: quaternion.clone(),
+            mesh: sphere,
+            label: sprite
+        };
+
+        this.waypoints.push(waypoint);
+        this.waypointGroup.add(sphere);
+        this.waypointGroup.add(sprite);
+
+        // 前のwaypointがある場合、自動的に接続
+        if (this.waypoints.length > 1) {
+            this.connectWaypoints(this.waypoints.length - 2, this.waypoints.length - 1);
+        }
+
+        this.updateWaypointCount();
+
+        console.log(`Robot position saved as ${waypoint.name} at: ROS(${x.toFixed(2)}, ${y.toFixed(2)}, ${(yaw * 180 / Math.PI).toFixed(1)}°)`);
+    }
 }
 
 // グローバル関数
@@ -898,6 +1127,20 @@ function removeLastWaypoint() {
 function exportWaypoints() {
     if (viewer) {
         viewer.exportWaypoints();
+    }
+}
+
+function toggleMQTT() {
+    if (viewer) {
+        const broker = document.getElementById('mqttBroker').value;
+        const topic = document.getElementById('mqttTopic').value;
+        viewer.toggleMQTTConnection(broker, topic);
+    }
+}
+
+function saveRobotPositionAsWaypoint() {
+    if (viewer) {
+        viewer.saveRobotPositionAsWaypoint();
     }
 }
 
